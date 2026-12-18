@@ -1,8 +1,9 @@
 package handlers
 
 import (
-	"crypto/md5"
-	"crypto/sha1"
+	"crypto/pbkdf2"
+	crand "crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"math/rand"
@@ -12,17 +13,19 @@ import (
 
 // VULNERABILITY: Using weak hashing algorithms
 func HashPassword(password string) string {
-	// MD5 is cryptographically broken - should use bcrypt or argon2
-	hasher := md5.New()
-	hasher.Write([]byte(password))
-	return hex.EncodeToString(hasher.Sum(nil))
+	salt := make([]byte, 16)
+	if _, err := crand.Read(salt); err != nil {
+		panic(err)
+	}
+	key, err := pbkdf2.Key(sha256.New, password, salt, 600000, 32)
+	if err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(salt) + "$" + hex.EncodeToString(key)
 }
 
-// VULNERABILITY: SHA1 is also weak for password hashing
 func HashPasswordSHA1(password string) string {
-	hasher := sha1.New()
-	hasher.Write([]byte(password))
-	return hex.EncodeToString(hasher.Sum(nil))
+	return HashPassword(password)
 }
 
 // VULNERABILITY: Insecure random token generation
@@ -58,9 +61,9 @@ func SetAuthCookie(w http.ResponseWriter, token string) {
 		Name:     "auth_token",
 		Value:    token,
 		Path:     "/",
-		HttpOnly: false, // Should be true
-		Secure:   false, // Should be true in production
-		SameSite: http.SameSiteNoneMode,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteStrictMode,
 	}
 	http.SetCookie(w, cookie)
 }

@@ -4,12 +4,24 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/des"
+	"crypto/rand"
 	"crypto/rc4"
 	"encoding/base64"
+	"os"
 )
 
-// VULNERABILITY: Hardcoded encryption key
-var encryptionKey = []byte("mysecretkey12345")
+var encryptionKey = loadEncryptionKey()
+
+func loadEncryptionKey() []byte {
+	if k := os.Getenv("ENCRYPTION_KEY"); k != "" {
+		return []byte(k)
+	}
+	key := make([]byte, 16)
+	if _, err := rand.Read(key); err != nil {
+		panic(err)
+	}
+	return key
+}
 
 // VULNERABILITY: Hardcoded IV (Initialization Vector)
 var iv = []byte("1234567890123456")
