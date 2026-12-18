@@ -3,9 +3,11 @@ package utils
 import (
 	"archive/tar"
 	"archive/zip"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // VULNERABILITY: Zip Slip - Path Traversal in archive extraction
@@ -19,6 +21,10 @@ func ExtractZip(zipPath, destDir string) error {
 	for _, file := range reader.File {
 		// VULNERABLE: No validation of file path - allows path traversal
 		destPath := filepath.Join(destDir, file.Name)
+
+		if !strings.HasPrefix(destPath, filepath.Clean(destDir)+string(os.PathSeparator)) {
+			return fmt.Errorf("illegal file path: %s", file.Name)
+		}
 
 		if file.FileInfo().IsDir() {
 			os.MkdirAll(destPath, 0755)
@@ -66,6 +72,10 @@ func ExtractTar(tarPath, destDir string) error {
 		// VULNERABLE: Direct use of header.Name without sanitization
 		destPath := filepath.Join(destDir, header.Name)
 
+		if !strings.HasPrefix(destPath, filepath.Clean(destDir)+string(os.PathSeparator)) {
+			return fmt.Errorf("illegal file path: %s", header.Name)
+		}
+
 		switch header.Typeflag {
 		case tar.TypeDir:
 			os.MkdirAll(destPath, 0755)
@@ -78,8 +88,18 @@ func ExtractTar(tarPath, destDir string) error {
 			io.Copy(destFile, tarReader)
 			destFile.Close()
 		case tar.TypeSymlink:
-			// VULNERABLE: Creating symlinks without validation
-			os.Symlink(header.Linkname, destPath)
+			if filepath.IsAbs(header.Linkname) {
+				return fmt.Errorf("illegal link path: %s", header.Linkname)
+			}
+			resolvedLink := filepath.Join(filepath.Dir(destPath), header.Linkname)
+			if !strings.HasPrefix(resolvedLink, filepath.Clean(destDir)+string(os.PathSeparator)) {
+				return fmt.Errorf("illegal link path: %s", header.Linkname)
+			}
+			safeLink, err := filepath.Rel(filepath.Dir(destPath), resolvedLink)
+			if err != nil {
+				return err
+			}
+			os.Symlink(safeLink, destPath)
 		}
 	}
 	return nil

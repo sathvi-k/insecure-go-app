@@ -7,9 +7,11 @@ import (
 	"io/ioutil"
 	"log"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/dgrijalva/jwt-go"
 	_ "github.com/go-sql-driver/mysql"
@@ -36,10 +38,9 @@ type User struct {
 }
 
 // VULNERABILITY 1: Hardcoded credentials
-const (
-	AdminPassword = "admin123"
-	APIKey        = "sk-1234567890abcdef"
-	DBPassword    = "root:password123@tcp(localhost:3306)/mydb"
+var (
+	APIKey     = os.Getenv("API_KEY")
+	DBPassword = os.Getenv("DATABASE_URL")
 )
 
 func main() {
@@ -71,10 +72,7 @@ func main() {
 func getUserHandler(w http.ResponseWriter, r *http.Request) {
 	username := r.URL.Query().Get("username")
 
-	// Direct string concatenation in SQL query - SQL Injection vulnerability
-	query := "SELECT id, username, email FROM users WHERE username = '" + username + "'"
-
-	rows, err := db.Query(query)
+	rows, err := db.Query("SELECT id, username, email FROM users WHERE username = ?", username)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -95,8 +93,20 @@ func getUserHandler(w http.ResponseWriter, r *http.Request) {
 func execHandler(w http.ResponseWriter, r *http.Request) {
 	cmd := r.FormValue("cmd")
 
-	// Direct execution of user input - Command Injection vulnerability
-	output, err := exec.Command("sh", "-c", cmd).Output()
+	var safeCmd string
+	switch cmd {
+	case "date":
+		safeCmd = "date"
+	case "uptime":
+		safeCmd = "uptime"
+	case "whoami":
+		safeCmd = "whoami"
+	default:
+		http.Error(w, "command not allowed", http.StatusBadRequest)
+		return
+	}
+
+	output, err := exec.Command(safeCmd).Output()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -109,14 +119,10 @@ func execHandler(w http.ResponseWriter, r *http.Request) {
 func fileHandler(w http.ResponseWriter, r *http.Request) {
 	filename := r.URL.Query().Get("name")
 
-	// No sanitization of file path - Path Traversal vulnerability
-	content, err := ioutil.ReadFile(filename)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
-	}
-
-	w.Write(content)
+	safePath := filepath.Join("/var/www/files", filepath.Base(filepath.Clean("/"+filename)))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	http.ServeFile(w, r, safePath)
 }
 
 // VULNERABILITY 7: Cross-Site Scripting (XSS)
@@ -132,14 +138,13 @@ func searchHandler(w http.ResponseWriter, r *http.Request) {
 func templateHandler(w http.ResponseWriter, r *http.Request) {
 	userTemplate := r.URL.Query().Get("template")
 
-	// Parsing user-controlled template - SSTI vulnerability
-	tmpl, err := template.New("user").Parse(userTemplate)
+	tmpl, err := template.New("user").Parse("{{.}}")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	tmpl.Execute(w, nil)
+	tmpl.Execute(w, userTemplate)
 }
 
 // VULNERABILITY 9: Insecure file upload
@@ -155,8 +160,13 @@ func uploadHandler(w http.ResponseWriter, r *http.Request) {
 	content, _ := ioutil.ReadAll(file)
 
 	// Saving file with original name without sanitization
-	uploadPath := filepath.Join("/uploads", header.Filename)
-	ioutil.WriteFile(uploadPath, content, 0777) // Insecure permissions
+	safeName := filepath.Base(filepath.Clean("/" + header.Filename))
+	if safeName == "/" || safeName == "." || safeName == ".." {
+		http.Error(w, "invalid file name", http.StatusBadRequest)
+		return
+	}
+	uploadPath := filepath.Join("/uploads", safeName)
+	ioutil.WriteFile(uploadPath, content, 0600)
 
 	fmt.Fprintf(w, "File uploaded to: %s", uploadPath)
 }
@@ -165,8 +175,15 @@ func uploadHandler(w http.ResponseWriter, r *http.Request) {
 func redirectHandler(w http.ResponseWriter, r *http.Request) {
 	url := r.URL.Query().Get("url")
 
-	// Redirecting to user-supplied URL without validation
-	http.Redirect(w, r, url, http.StatusFound)
+	parsed, err := neturl.Parse(url)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" ||
+		!strings.HasPrefix(parsed.Path, "/") || strings.HasPrefix(parsed.Path, "//") ||
+		strings.Contains(parsed.Path, "\\") {
+		http.Error(w, "invalid redirect url", http.StatusBadRequest)
+		return
+	}
+
+	http.Redirect(w, r, parsed.Path, http.StatusFound)
 }
 
 // VULNERABILITY 11: Insecure JWT validation
@@ -175,7 +192,8 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
 	password := r.FormValue("password")
 
 	// VULNERABILITY: Weak comparison and no rate limiting
-	if username == "admin" && password == AdminPassword {
+	adminPassword := os.Getenv("ADMIN_PASSWORD")
+	if adminPassword != "" && username == "admin" && password == adminPassword {
 		// Using vulnerable jwt-go library with weak secret
 		token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 			"username": username,
